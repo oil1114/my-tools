@@ -256,6 +256,8 @@ def save_fail(since, alerted):
 
 
 def fmt_minutes(m):
+    if m >= 1440:
+        return f"{m // 1440} 天 {m % 1440 // 60} 小時"
     return f"{m // 60} 小時 {m % 60} 分" if m >= 60 else f"{m} 分鐘"
 
 
