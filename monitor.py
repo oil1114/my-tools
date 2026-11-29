@@ -9,6 +9,7 @@ import hmac
 import html
 import hashlib
 import datetime
+import traceback
 import urllib.parse
 import urllib.request
 
@@ -55,6 +56,10 @@ STATE_FILE = "state.json"
 RESET_FILE = "reset_date.txt"
 ALERT_FILE = "alert_date.txt"
 OFFSET_FILE = "tg_offset.txt"
+FAIL_FILE = "fail_state.json"
+# 連續抓取失敗超過 FAIL_ALERT_MIN 分鐘才警報（約 6 輪，容許偶發超時），之後每 FAIL_REMIND_MIN 分鐘提醒一次
+FAIL_ALERT_MIN = int(os.environ.get("FAIL_ALERT_MIN") or "45")
+FAIL_REMIND_MIN = int(os.environ.get("FAIL_REMIND_MIN") or "360")
 
 
 class LoginError(Exception):
@@ -106,13 +111,24 @@ def scrape(include_orders=False):
         page = browser.new_context(locale="zh-TW", user_agent=ua).new_page()
 
         goto(page, LOGIN_URL)
+        # 登入頁的 inline script 由 Cloudflare Rocket Loader 延後執行，等 DoSubmit 可用再填表
+        page.wait_for_function(
+            "typeof DoSubmit === 'function' && typeof jQuery === 'function'",
+            timeout=30000,
+        )
         page.fill("#ContentPlaceHolder1_loginid", ACCOUNT)
         page.fill("#loginpw", PASSWORD)
         page.eval_on_selector(
             "#login_but",
             "el => (typeof DoSubmit === 'function' ? DoSubmit() : el.click())",
         )
-        page.wait_for_load_state("networkidle", timeout=60000)
+        # 2026-11-25 起登入頁多了 Cloudflare Turnstile，元件會持續有網路活動，
+        # networkidle 永遠等不到（每輪卡滿 60 秒後靜默失敗）。改等登入成功後的跳轉；
+        # 沒跳轉就交給下面的日曆頁檢查判定是否登入失敗。
+        try:
+            page.wait_for_url(re.compile(r"Module=ind", re.I), timeout=30000)
+        except Exception:
+            print("no post-login redirect within 30s, checking calendar page anyway")
 
         goto(page, CAL_URL)
         content = page.content()
@@ -222,6 +238,56 @@ def alerted_today(today):
 def mark_alerted(today):
     with open(ALERT_FILE, "w", encoding="utf-8") as f:
         f.write(today)
+
+
+def load_fail():
+    try:
+        with open(FAIL_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+        return int(d.get("since") or 0), int(d.get("alerted") or 0)
+    except (FileNotFoundError, ValueError, json.JSONDecodeError, AttributeError):
+        return 0, 0
+
+
+def save_fail(since, alerted):
+    # 恢復時寫 0 而不是刪檔：workflow 的 save 步驟只會 git add 存在的檔案
+    with open(FAIL_FILE, "w", encoding="utf-8") as f:
+        json.dump({"since": since, "alerted": alerted}, f)
+
+
+def fmt_minutes(m):
+    return f"{m // 60} 小時 {m % 60} 分" if m >= 60 else f"{m} 分鐘"
+
+
+def note_failure(err):
+    # scrape 一直失敗時 GitHub run 仍是綠的、watchdog 看不到，所以要在這裡自己發警報
+    now_ts = int(time.time())
+    since, alerted = load_fail()
+    if not since:
+        since = now_ts
+    down_min = (now_ts - since) // 60
+    if down_min >= FAIL_ALERT_MIN and (now_ts - alerted) // 60 >= FAIL_REMIND_MIN:
+        detail = re.sub(r"\s+", " ", f"{type(err).__name__}: {err}")[:200]
+        for secret in (PASSWORD, ACCOUNT):
+            detail = detail.replace(secret, "***")
+        push(
+            f"⚠️ 場地監控已連續 {fmt_minutes(down_min)}無法完成查詢。"
+            "GitHub 執行顯示正常，但每輪都在登入/抓取階段失敗，期間不會有任何場地通知。\n"
+            f"最近錯誤：{html.escape(detail)}\n"
+            "可能是訂場網站改版或加了驗證，需要人工檢查。"
+        )
+        alerted = now_ts
+    save_fail(since, alerted)
+
+
+def note_success():
+    since, alerted = load_fail()
+    if not since:
+        return
+    if alerted:
+        down_min = (int(time.time()) - since) // 60
+        push(f"✅ 場地監控已恢復正常查詢（中斷約 {fmt_minutes(down_min)}）。")
+    save_fail(0, 0)
 
 
 def all_chat_ids():
@@ -558,15 +624,19 @@ def main():
         if not alerted_today(today):
             mark_alerted(today)
             try:
-                push("⚠️ 場地監控登入失敗，可能是訂場密碼改了或帳號被鎖。請確認並更新設定，否則暫時收不到場地通知。")
+                push("⚠️ 場地監控登入失敗，可能是訂場密碼改了、帳號被鎖，或網站登入流程改了（例如強制人機驗證）。請確認並更新設定，否則暫時收不到場地通知。")
             except Exception:
                 pass
         return
     except Exception as e:
         print(f"check failed (likely timeout/rate-limit), skip: {e!r}")
+        traceback.print_exc()
         if ask_chats:
             push("⚠️ 訂單查詢失敗（網站暫時連不上），請稍後再傳一次 /orders。", ask_chats)
+        note_failure(e)
         return
+
+    note_success()
 
     if ask_chats:
         msg = format_orders(orders)
