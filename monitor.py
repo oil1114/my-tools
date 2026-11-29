@@ -46,6 +46,7 @@ TG_BOT_TOKEN = os.environ.get("TG_BOT_TOKEN", "")
 TG_CHAT_ID = os.environ.get("TG_CHAT_ID", "")
 RESET_BASELINE = bool(os.environ.get("RESET_BASELINE", "").strip())
 ORDERS_REPORT = bool(os.environ.get("ORDERS_REPORT", "").strip())
+FORCE_RUN = bool(os.environ.get("FORCE_RUN", "").strip())
 HASH_SALT = os.environ.get("HASH_SALT", "").encode("utf-8")
 
 WATCH_DOWS = os.environ.get("WATCH_DOWS", "").strip()
@@ -605,7 +606,7 @@ def format_message(new_slots):
 def main():
     now = tw_now()
     hm = now.hour * 60 + now.minute
-    if hm < 42:
+    if hm < 42 and not FORCE_RUN:
         print(f"TW {now:%H:%M}: quiet window, skip.")
         return
     today = now.strftime("%Y/%m/%d")

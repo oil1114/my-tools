@@ -11,6 +11,10 @@ on:
       orders_report:
         type: boolean
         default: false
+      force:
+        description: "手動測試：跳過安靜時段與 pace，立刻跑一輪"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -74,11 +78,13 @@ jobs:
           timeout 120 sudo apt-get install -y -qq fonts-noto-cjk || true
 
       - name: pace
+        if: github.event.inputs.force != 'true'
         run: sleep 300
 
       - name: run
         env:
           TZ: Asia/Taipei
+          FORCE_RUN: ${{ github.event.inputs.force == 'true' && '1' || '' }}
           FE_ACCOUNT: ${{ secrets.FE_ACCOUNT }}
           FE_PASSWORD: ${{ secrets.FE_PASSWORD }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
