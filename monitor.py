@@ -112,13 +112,12 @@ def scrape(include_orders=False):
         page = browser.new_context(locale="zh-TW", user_agent=ua).new_page()
 
         goto(page, LOGIN_URL)
-        # 登入頁的 inline script 由 Cloudflare Rocket Loader 延後執行，等 DoSubmit 可用再填表
-        page.wait_for_function(
-            "typeof DoSubmit === 'function' && typeof jQuery === 'function'",
-            timeout=30000,
-        )
         page.fill("#ContentPlaceHolder1_loginid", ACCOUNT)
         page.fill("#loginpw", PASSWORD)
+        # 登入頁的 inline script 由 Cloudflare Rocket Loader 延後執行；給它時間把 DoSubmit
+        # 定義出來。不能用 wait_for_function 檢查是否就緒：網站 2026-11 新加的 CSP 禁止
+        # unsafe-eval，wait_for_function 底層用 eval 輪詢，會立刻拋 EvalError。
+        page.wait_for_timeout(3000)
         page.eval_on_selector(
             "#login_but",
             "el => (typeof DoSubmit === 'function' ? DoSubmit() : el.click())",
@@ -127,9 +126,9 @@ def scrape(include_orders=False):
         # networkidle 永遠等不到（每輪卡滿 60 秒後靜默失敗）。改等登入成功後的跳轉；
         # 沒跳轉就交給下面的日曆頁檢查判定是否登入失敗。
         try:
-            page.wait_for_url(re.compile(r"Module=ind", re.I), timeout=30000)
+            page.wait_for_url(re.compile(r"Module=ind", re.I), timeout=20000)
         except Exception:
-            print("no post-login redirect within 30s, checking calendar page anyway")
+            print("no post-login redirect within 20s, checking calendar page anyway")
 
         goto(page, CAL_URL)
         content = page.content()
